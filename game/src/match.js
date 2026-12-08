@@ -4,6 +4,7 @@
 import {
   FORMATION, GOAL_CELEBRATION_SECONDS, GOAL_MOUTH, KICKOFF_COUNTDOWN_SECONDS,
   MATCH_SECONDS, PITCH, PLAYER_RADIUS, SHOOT_POWER, SPRINT_DRAIN, SPRINT_REGEN,
+  TACKLE_LUNGE_SECONDS, TACKLE_LUNGE_SPEED, TACKLE_RECHARGE_SECONDS,
   TEAMS, WALK_SPEED, SPRINT_SPEED, LOW_STAMINA_SPEED,
 } from './config.js';
 import { driveHomeTeammates, driveOpponentTeam } from './ai.js';
@@ -29,6 +30,13 @@ export function createPlayer(team, slot, index) {
     faceAngle: team.attackDirection === 1 ? 0 : Math.PI,
     stamina: 100,
     tackleCooldown: 0,
+    tackleRecharge: 0, // deliberate-tackle cooldown
+    lungeTimer: 0, // >0 while a tackle lunge is in progress
+    lungeX: 0, lungeY: 0, // lunge direction
+    cutTimer: 0.7, cutDir: 1, // AI carrier zigzag state
+    passCooldown: 0, // AI won't pass again until this runs out (stops pinball)
+    diving: false, // keeper mid-dive on a hard shot
+    diveTargetY: null, // the line the keeper committed to on this shot
   };
 }
 
@@ -41,7 +49,14 @@ export function createMatch() {
     home, away,
     ball: { x: (PITCH.left + PITCH.right) / 2, y: (PITCH.top + PITCH.bottom) / 2, vx: 0, vy: 0, height: 0 },
     carrier: null,
+    ballFreeTimer: 0, // counts down after a pass/shot; nobody picks the ball up while > 0
     lastTouch: 'home',
+    lastShooter: null, // last player to shoot — feeds the events feed + MOTM
+    lastScorer: null, // last player to score
+    scorerGoals: {}, // "team#number" -> goals, for man of the match
+    ballTrail: [], // recent ball positions while a shot is flying
+    shake: 0, // screen shake 0..1, set on goals, decays fast
+    events: [], // recent match events, newest first (max 3 shown)
     score: { home: 0, away: 0 },
     clock: MATCH_SECONDS,
     stateTimer: 0,
@@ -63,6 +78,8 @@ export function resetPositions(match, kickoffTeam) {
       player.y = player.homeY;
       player.faceAngle = team.attackDirection === 1 ? 0 : Math.PI;
       player.tackleCooldown = 0;
+      player.diving = false;
+      player.diveTargetY = null;
     }
   }
   match.ball.x = (PITCH.left + PITCH.right) / 2;
@@ -70,6 +87,8 @@ export function resetPositions(match, kickoffTeam) {
   match.ball.vx = 0;
   match.ball.vy = 0;
   match.ball.height = 0;
+  match.ballFreeTimer = 0;
+  match.ballTrail.length = 0;
   match.carrier = kickoffTeam === 'home' ? match.home.players[3] : match.away.players[3];
   match.lastTouch = kickoffTeam;
   match.controlled = match.home.players[3];
@@ -103,6 +122,17 @@ export function endMatch(match) {
     : match.score.away > match.score.home ? 'away' : 'draw';
 }
 
+export function pushEvent(match, text) {
+  // Newest first, keep the last 3 — the render draws them as a small feed.
+  match.events.unshift(text);
+  if (match.events.length > 3) match.events.length = 3;
+}
+
+function playerLabel(player) {
+  const team = player.team === 'home' ? TEAMS.home : TEAMS.away;
+  return `${team.name} #${player.number}`;
+}
+
 function switchControlToBall(match) {
   // The human always controls the home player nearest the ball.
   const { player } = nearestPlayerToBall(match.home.players, match.ball);
@@ -112,6 +142,27 @@ function switchControlToBall(match) {
 function moveControlledPlayer(match, input, dt) {
   const player = match.controlled;
   if (!player) return;
+  player.tackleRecharge = Math.max(0, player.tackleRecharge - dt);
+  // Deliberate tackle: a short lunge toward the ball with a cooldown.
+  // The lunge itself is the burst — the existing proximity steal does the rest.
+  if (input.consumeTackle() && player.tackleRecharge <= 0 && match.carrier && match.carrier.team !== player.team) {
+    const carrier = match.carrier;
+    const dx = carrier.x - player.x;
+    const dy = carrier.y - player.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    player.lungeX = dx / dist;
+    player.lungeY = dy / dist;
+    player.lungeTimer = TACKLE_LUNGE_SECONDS;
+    player.tackleRecharge = TACKLE_RECHARGE_SECONDS;
+    player.faceAngle = Math.atan2(dy, dx);
+  }
+  if (player.lungeTimer > 0) {
+    player.lungeTimer -= dt;
+    player.x += player.lungeX * TACKLE_LUNGE_SPEED * dt;
+    player.y += player.lungeY * TACKLE_LUNGE_SPEED * dt;
+    keepPlayerInPitch(player);
+    return;
+  }
   const sprinting = input.sprint && player.stamina > 1 && (input.moveX !== 0 || input.moveY !== 0);
   if (sprinting) player.stamina = Math.max(0, player.stamina - SPRINT_DRAIN * dt);
   else player.stamina = Math.min(100, player.stamina + SPRINT_REGEN * dt);
@@ -178,6 +229,7 @@ export function updateMatch(match, input, sounds, dt) {
 
   match.goalFlash = Math.max(0, match.goalFlash - dt * 0.5);
   match.crowdExcitement = Math.max(0.12, match.crowdExcitement - dt * 0.08);
+  match.shake = Math.max(0, match.shake - dt * 2.2); // shake dies fast
 
   if (match.state === 'kickoff') {
     match.stateTimer -= dt;
@@ -214,9 +266,23 @@ export function updateMatch(match, input, sounds, dt) {
 
   const event = updatePossession(match, dt);
   if (event === 'steal' || event === 'pickup') switchControlToBall(match);
+  if (event === 'save') {
+    switchControlToBall(match);
+    pushEvent(match, `Great save! ${playerLabel(match.carrier)}`);
+  }
   if (!match.carrier) {
     moveBall(match.ball, dt);
     updateBallHeight(match.ball, dt);
+    // Ball trail: record fast loose-ball positions so shots leave a wake.
+    const speed = Math.hypot(match.ball.vx, match.ball.vy);
+    if (speed > 260) {
+      match.ballTrail.unshift({ x: match.ball.x, y: match.ball.y, height: match.ball.height });
+      if (match.ballTrail.length > 10) match.ballTrail.length = 10;
+    } else if (match.ballTrail.length > 0) {
+      match.ballTrail.shift();
+    }
+  } else {
+    match.ballTrail.length = 0;
   }
 
   const scorer = keepBallInPitch(match.ball);
@@ -225,8 +291,19 @@ export function updateMatch(match, input, sounds, dt) {
     match.goalScorer = scorer;
     match.goalFlash = 1;
     match.crowdExcitement = 1;
+    match.shake = 1; // the stadium shakes on a goal
     match.state = 'goal';
     match.stateTimer = GOAL_CELEBRATION_SECONDS;
+    // The scorer is the last shooter when the ball went in off a shot,
+    // otherwise the nearest player to the ball.
+    const shooter = match.lastShooter && match.lastShooter.team === scorer ? match.lastShooter : null;
+    const goalGetter = shooter || nearestPlayerToBall(
+      scorer === 'home' ? match.home.players : match.away.players, match.ball,
+    ).player;
+    match.lastScorer = goalGetter;
+    const key = `${goalGetter.team}#${goalGetter.number}`;
+    match.scorerGoals[key] = (match.scorerGoals[key] || 0) + 1;
+    pushEvent(match, `GOAL — ${playerLabel(goalGetter)}  ${match.score.home} : ${match.score.away}`);
     match.carrier = null;
     sounds.whistle(2);
     sounds.startCheer();

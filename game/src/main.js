@@ -27,25 +27,46 @@ function applyShotPreset(shot) {
     return;
   }
   if (shot === 'play') {
+    // A real attacking moment: the home forward dribbles at the box with
+    // the ball at his feet, a defender closing in, the keeper set, and
+    // teammates spread wide — no centre-circle clump.
     startMatch(match);
     match.state = 'play';
     match.clock = 87; // 1:27 left, mid-match
     match.score = { home: 1, away: 1 };
-    match.ball.x = PITCH.left + 700;
-    match.ball.y = PITCH.top + 300;
-    match.ball.vx = 220;
-    match.ball.vy = 60;
-    match.carrier = null;
+    const midY = (PITCH.top + PITCH.bottom) / 2;
+    const boxX = PITCH.right - 250;
     match.controlled = match.home.players[4];
-    match.home.players[4].x = PITCH.left + 660;
-    match.home.players[4].y = PITCH.top + 310;
-    match.home.players[3].x = PITCH.left + 520;
-    match.home.players[3].y = PITCH.top + 420;
-    match.away.players[1].x = PITCH.left + 740;
-    match.away.players[1].y = PITCH.top + 280;
-    match.away.players[3].x = PITCH.left + 620;
-    match.away.players[3].y = PITCH.top + 380;
-    match.crowdExcitement = 0.5;
+    match.carrier = match.home.players[4];
+    match.home.players[4].x = boxX; // #5, the ball carrier, at the box
+    match.home.players[4].y = midY - 46;
+    match.home.players[4].faceAngle = 0; // facing the goal
+    match.home.players[3].x = PITCH.left + 560; // #4, support run
+    match.home.players[3].y = PITCH.top + 470;
+    match.home.players[3].faceAngle = 0.4;
+    match.home.players[1].x = PITCH.left + 380; // #2, holding midfield
+    match.home.players[1].y = PITCH.top + 150;
+    match.home.players[2].x = PITCH.left + 340; // #3, holding midfield
+    match.home.players[2].y = PITCH.top + 480;
+    match.home.players[0].x = PITCH.left + 60; // keeper in his goal
+    match.home.players[0].y = midY;
+    match.away.players[1].x = boxX + 58; // #2, the defender closing in
+    match.away.players[1].y = midY - 12;
+    match.away.players[1].faceAngle = Math.PI;
+    match.away.players[3].x = boxX - 40; // #4, tracking back
+    match.away.players[3].y = midY + 90;
+    match.away.players[3].faceAngle = Math.PI;
+    match.away.players[2].x = PITCH.left + 700; // #3, covering the middle
+    match.away.players[2].y = PITCH.top + 120;
+    match.away.players[4].x = PITCH.left + 640; // #5, far side
+    match.away.players[4].y = PITCH.top + 500;
+    match.away.players[0].x = PITCH.right - 22; // keeper set in goal
+    match.away.players[0].y = midY + 20;
+    match.ball.x = boxX + 20; // at the carrier's feet
+    match.ball.y = midY - 46;
+    match.ball.vx = 0;
+    match.ball.vy = 0;
+    match.crowdExcitement = 0.6;
     return;
   }
   if (shot === 'goal') {
@@ -71,6 +92,9 @@ function applyShotPreset(shot) {
     match.shots = { home: 9, away: 6 };
     match.passes = { home: 24, away: 18 };
     match.possession = { home: 72, away: 48 };
+    match.scorerGoals = { 'home#5': 2, 'home#4': 1, 'away#4': 1 };
+    match.lastShooter = match.home.players[4];
+    match.events = ['GOAL — Crimson FC #5  3 : 1', 'Great save! Azure United #1', 'GOAL — Crimson FC #4  2 : 1'];
     endMatch(match);
   }
 }

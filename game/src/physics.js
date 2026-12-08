@@ -2,7 +2,7 @@
 // the pitch, and resolve dribbling, tackles and shots.
 
 import {
-  BALL_FRICTION, BALL_MAX_SPEED, BALL_RADIUS, DRIBBLE_OFFSET, GOAL_DEPTH,
+  BALL_FREE_SECONDS, BALL_FRICTION, BALL_MAX_SPEED, BALL_RADIUS, DRIBBLE_OFFSET, GOAL_DEPTH,
   GOAL_MOUTH, PASS_POWER, PITCH, PLAYER_RADIUS, SHOOT_POWER, SHOOT_SPREAD,
   TACKLE_COOLDOWN_SECONDS,
 } from './config.js';
@@ -97,6 +97,8 @@ export function nearestPlayerToBall(players, ball) {
 export function updatePossession(match, dt) {
   // The ball sticks to its carrier while dribbled; a nearby opponent with
   // a cooled-down tackle steals it. A loose ball is won by whoever touches it.
+  // A fresh pass/shot is untouchable for BALL_FREE_SECONDS (see config).
+  match.ballFreeTimer = Math.max(0, (match.ballFreeTimer || 0) - dt);
   const ball = match.ball;
   const all = [...match.home.players, ...match.away.players];
   if (match.carrier) {
@@ -116,11 +118,13 @@ export function updatePossession(match, dt) {
         player.tackleCooldown = TACKLE_COOLDOWN_SECONDS;
         carrier.tackleCooldown = TACKLE_COOLDOWN_SECONDS;
         match.lastTouch = player.team;
-        return 'steal';
+        // A goalkeeper taking the ball off a shooter is a save, not a steal.
+        return player.role === 'goalkeeper' ? 'save' : 'steal';
       }
     }
     return null;
   }
+  if (match.ballFreeTimer > 0) return null; // fresh pass/shot: let it clear the scrum
   for (const player of all) {
     const dist = Math.hypot(player.x - ball.x, player.y - ball.y);
     if (dist < PLAYER_RADIUS + BALL_RADIUS + 2) {
@@ -141,6 +145,8 @@ export function shootBall(match, shooter, targetX, targetY, power) {
   ball.height = 1; // a shot rises: the render lifts the ball and its shadow
   match.carrier = null;
   match.lastTouch = shooter.team;
+  match.lastShooter = shooter; // man-of-the-match + events feed read this
+  match.ballFreeTimer = BALL_FREE_SECONDS; // the shot must actually leave
   match.shots[shooter.team] += 1;
   return power / SHOOT_POWER;
 }
@@ -155,6 +161,7 @@ export function passBall(match, passer, targetX, targetY) {
   ball.height = 0;
   match.carrier = null;
   match.lastTouch = passer.team;
+  match.ballFreeTimer = BALL_FREE_SECONDS; // the pass must actually leave
   match.passes[passer.team] += 1;
 }
 
